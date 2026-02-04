@@ -78,11 +78,16 @@ fn main() {
 
         let (tx, rx) = async_channel::unbounded::<Command>();
 
+        // Start D-Bus service
+        dbus::start(tx.clone());
+
+        // Watch config file (and text file if configured) for changes
+        let text_file_tx = config::watch(config_path.clone(), cfg.text_file.clone(), tx);
+
         // Process commands from the async channel on the GTK main loop.
         // Unlike polling with timeout_add_local, this wakes the main loop
         // only when a command is actually sent -- zero latency, no wasted CPU.
         let ov_cmd = ov.clone();
-        let cfg_path = config_path.clone();
         gtk4::glib::spawn_future_local(async move {
             while let Ok(cmd) = rx.recv().await {
                 match cmd {
@@ -90,18 +95,13 @@ fn main() {
                     Command::Show => ov_cmd.show(),
                     Command::Hide => ov_cmd.hide(),
                     Command::Reload => {
-                        let new_cfg = config::OverlayConfig::load(&cfg_path);
+                        let new_cfg = config::OverlayConfig::load(&config_path);
+                        let _ = text_file_tx.send(new_cfg.text_file.clone());
                         ov_cmd.apply_config(&new_cfg);
                     }
                 }
             }
         });
-
-        // Start D-Bus service
-        dbus::start(tx.clone());
-
-        // Watch config file for changes
-        config::watch(config_path, tx);
 
         if cli.show {
             ov.show();

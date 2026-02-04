@@ -1,9 +1,9 @@
 use configparser::ini::Ini;
-use notify::{RecursiveMode, Watcher};
+use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
-use std::sync::{Condvar, Mutex};
+use std::sync::mpsc;
 
 use crate::Command;
 
@@ -55,6 +55,7 @@ impl fmt::Display for Position {
 #[derive(Debug, Clone)]
 pub struct OverlayConfig {
     pub text: String,
+    pub text_file: Option<PathBuf>,
     pub font_family: String,
     pub font_size: i32,
     pub text_color: String,
@@ -73,6 +74,7 @@ impl Default for OverlayConfig {
     fn default() -> Self {
         Self {
             text: String::new(),
+            text_file: None,
             font_family: String::from(DEFAULT_FONT_FAMILY),
             font_size: DEFAULT_FONT_SIZE,
             text_color: String::from(DEFAULT_TEXT_COLOR),
@@ -143,6 +145,7 @@ impl OverlayConfig {
             let expanded = expand_home(&text_file);
             if let Ok(content) = std::fs::read_to_string(&expanded) {
                 cfg.text = content.trim_end_matches('\n').to_string();
+                cfg.text_file = Some(expanded);
             }
         } else if let Some(text) = ini.get(CONFIG_SECTION, "text") {
             cfg.text = text.replace("\\n", "\n");
@@ -217,8 +220,13 @@ pub fn config_path() -> PathBuf {
     p
 }
 
-pub fn watch(path: PathBuf, sender: async_channel::Sender<Command>) {
-    let dir = path.parent().map(Path::to_path_buf);
+pub fn watch(
+    config_path: PathBuf,
+    text_file: Option<PathBuf>,
+    sender: async_channel::Sender<Command>,
+) -> mpsc::Sender<Option<PathBuf>> {
+    let (control_tx, control_rx) = mpsc::channel::<Option<PathBuf>>();
+    let config_dir = config_path.parent().map(Path::to_path_buf);
 
     std::thread::spawn(move || {
         let mut watcher =
@@ -231,20 +239,41 @@ pub fn watch(path: PathBuf, sender: async_channel::Sender<Command>) {
             })
             .expect("failed to create file watcher");
 
-        if path.exists() {
-            let _ = watcher.watch(&path, RecursiveMode::NonRecursive);
+        if config_path.exists() {
+            let _ = watcher.watch(&config_path, RecursiveMode::NonRecursive);
         }
-        if let Some(ref dir) = dir {
+        if let Some(ref dir) = config_dir {
             let _ = watcher.watch(dir, RecursiveMode::NonRecursive);
         }
 
-        // Block forever to keep the watcher alive. A condvar with no signal is a clean
-        // alternative to `loop { std::thread::park() }` -- it does not spin and cannot
-        // be unparked spuriously by unrelated code.
-        let pair = (Mutex::new(()), Condvar::new());
-        let guard = pair.0.lock().unwrap();
-        let _guard = pair.1.wait(guard);
+        let mut watched_text_file: Option<PathBuf> = None;
+        update_text_file_watch(&mut watcher, &mut watched_text_file, text_file);
+
+        // Block on the control channel instead of a condvar. This keeps the
+        // watcher alive and lets the GTK thread update which text file is
+        // watched after config reloads.
+        while let Ok(new_path) = control_rx.recv() {
+            update_text_file_watch(&mut watcher, &mut watched_text_file, new_path);
+        }
     });
+
+    control_tx
+}
+
+fn update_text_file_watch(
+    watcher: &mut RecommendedWatcher,
+    current: &mut Option<PathBuf>,
+    new_path: Option<PathBuf>,
+) {
+    if let Some(old) = current.as_deref() {
+        let _ = watcher.unwatch(old);
+    }
+    if let Some(path) = &new_path
+        && path.exists()
+    {
+        let _ = watcher.watch(path, RecursiveMode::NonRecursive);
+    }
+    *current = new_path;
 }
 
 fn dirs_config_path() -> PathBuf {
@@ -283,6 +312,7 @@ mod tests {
     fn default_config_has_expected_values() {
         let cfg = OverlayConfig::default();
         assert_eq!(cfg.text, "");
+        assert_eq!(cfg.text_file, None);
         assert_eq!(cfg.font_family, "monospace");
         assert_eq!(cfg.font_size, 28);
         assert_eq!(cfg.text_color, "#FFFFFF");
@@ -373,6 +403,7 @@ y = 200
         std::fs::remove_file(&path).ok();
 
         assert_eq!(cfg.text, "hello\nworld");
+        assert_eq!(cfg.text_file, None);
         assert_eq!(cfg.font_family, "serif");
         assert_eq!(cfg.font_size, 42);
         assert_eq!(cfg.text_color, "#FF0000");
@@ -540,5 +571,43 @@ y = 200
         assert!(!is_valid_css_color("#GGGGGG"));
         assert!(!is_valid_css_color("123"));
         assert!(!is_valid_css_color("red1"));
+    }
+
+    #[test]
+    fn load_text_file_sets_path_and_content() {
+        let dir = std::env::temp_dir();
+        let text_path = dir.join("wanderlay-test-textfile.txt");
+        let config_path = dir.join("wanderlay-test-textfile.ini");
+
+        std::fs::write(&text_path, "hello from file\n").unwrap();
+        let content = format!("[General]\ntextFile = {}\n", text_path.display());
+        std::fs::write(&config_path, content).unwrap();
+
+        let cfg = OverlayConfig::load(&config_path);
+
+        std::fs::remove_file(&text_path).ok();
+        std::fs::remove_file(&config_path).ok();
+
+        assert_eq!(cfg.text, "hello from file");
+        assert_eq!(cfg.text_file, Some(text_path));
+    }
+
+    #[test]
+    fn load_text_file_nonexistent_leaves_none() {
+        let dir = std::env::temp_dir();
+        let config_path = dir.join("wanderlay-test-textfile-noexist.ini");
+
+        std::fs::write(
+            &config_path,
+            "[General]\ntextFile = /tmp/wanderlay-nonexistent-file-12345.txt\n",
+        )
+        .unwrap();
+
+        let cfg = OverlayConfig::load(&config_path);
+
+        std::fs::remove_file(&config_path).ok();
+
+        assert_eq!(cfg.text, "");
+        assert_eq!(cfg.text_file, None);
     }
 }

@@ -3,7 +3,7 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::config::{OverlayConfig, Position};
 
-const DEFAULT_TEXT: &str = "\u{2328} Keybindings:\n\u{2022} Super+Enter \u{2014} Terminal\n\u{2022} Ctrl+Alt+H \u{2014} Toggle Overlay";
+const DEFAULT_TEXT: &str = "wanderlay\nEdit ~/.config/wanderlay/config.ini to customise";
 
 const BORDER_RADIUS_PX: u32 = 12;
 const PADDING_VERT_PX: u32 = 12;
@@ -105,6 +105,7 @@ impl Overlay {
                 let cfg = config.clone();
                 overlay.window.connect_map(move |_| {
                     crate::x11::configure_overlay_window(&win, &cfg);
+                    set_empty_input_region(&win);
                 });
             }
         } else {
@@ -209,9 +210,7 @@ impl Overlay {
 
     pub fn show(&self) {
         self.window.present();
-        if !self.x11_mode {
-            set_empty_input_region(&self.window);
-        }
+        set_empty_input_region(&self.window);
     }
 
     pub fn hide(&self) {
