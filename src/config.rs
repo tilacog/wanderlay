@@ -16,6 +16,37 @@ const DEFAULT_MARGIN: i32 = 16;
 const CONFIG_SECTION: &str = "General";
 
 #[derive(Debug, Clone, Default, PartialEq)]
+pub enum OverlayLayer {
+    Bottom,
+    Top,
+    #[default]
+    Overlay,
+}
+
+impl FromStr for OverlayLayer {
+    type Err = ();
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        match s.trim().to_lowercase().as_str() {
+            "bottom" => Ok(Self::Bottom),
+            "top" => Ok(Self::Top),
+            "overlay" => Ok(Self::Overlay),
+            _ => Err(()),
+        }
+    }
+}
+
+impl fmt::Display for OverlayLayer {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            Self::Bottom => write!(f, "bottom"),
+            Self::Top => write!(f, "top"),
+            Self::Overlay => write!(f, "overlay"),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Default, PartialEq)]
 pub enum Position {
     TopLeft,
     #[default]
@@ -61,6 +92,7 @@ pub struct OverlayConfig {
     pub text_color: String,
     pub bold: bool,
     pub panel_opacity: f64,
+    pub layer: OverlayLayer,
     pub position: Position,
     pub margin_top: i32,
     pub margin_right: i32,
@@ -80,6 +112,7 @@ impl Default for OverlayConfig {
             text_color: String::from(DEFAULT_TEXT_COLOR),
             bold: true,
             panel_opacity: DEFAULT_PANEL_OPACITY,
+            layer: OverlayLayer::default(),
             position: Position::default(),
             margin_top: DEFAULT_MARGIN,
             margin_right: DEFAULT_MARGIN,
@@ -165,6 +198,9 @@ impl OverlayConfig {
         }
         if let Some(v) = get_float(&ini, "panelOpacity") {
             cfg.panel_opacity = v;
+        }
+        if let Some(v) = ini.get(CONFIG_SECTION, "layer") {
+            cfg.layer = v.parse().unwrap_or_default();
         }
         if let Some(v) = ini.get(CONFIG_SECTION, "position") {
             cfg.position = v.parse().unwrap_or_default();
@@ -318,6 +354,7 @@ mod tests {
         assert_eq!(cfg.text_color, "#FFFFFF");
         assert!(cfg.bold);
         assert!((cfg.panel_opacity - 0.35).abs() < f64::EPSILON);
+        assert_eq!(cfg.layer, OverlayLayer::Overlay);
         assert_eq!(cfg.position, Position::TopRight);
         assert_eq!(cfg.margin_top, 16);
         assert_eq!(cfg.margin_right, 16);
@@ -369,6 +406,41 @@ mod tests {
     }
 
     #[test]
+    fn overlay_layer_from_str_parses_all_variants() {
+        assert_eq!("bottom".parse::<OverlayLayer>(), Ok(OverlayLayer::Bottom));
+        assert_eq!("top".parse::<OverlayLayer>(), Ok(OverlayLayer::Top));
+        assert_eq!("overlay".parse::<OverlayLayer>(), Ok(OverlayLayer::Overlay));
+    }
+
+    #[test]
+    fn overlay_layer_from_str_is_case_insensitive() {
+        assert_eq!("BOTTOM".parse::<OverlayLayer>(), Ok(OverlayLayer::Bottom));
+        assert_eq!("Top".parse::<OverlayLayer>(), Ok(OverlayLayer::Top));
+        assert_eq!("OVERLAY".parse::<OverlayLayer>(), Ok(OverlayLayer::Overlay));
+    }
+
+    #[test]
+    fn overlay_layer_from_str_rejects_unknown() {
+        assert!("background".parse::<OverlayLayer>().is_err());
+        assert!("".parse::<OverlayLayer>().is_err());
+        assert!("above".parse::<OverlayLayer>().is_err());
+    }
+
+    #[test]
+    fn overlay_layer_display_roundtrips_with_from_str() {
+        let variants = [
+            OverlayLayer::Bottom,
+            OverlayLayer::Top,
+            OverlayLayer::Overlay,
+        ];
+        for layer in &variants {
+            let s = layer.to_string();
+            let parsed: OverlayLayer = s.parse().unwrap();
+            assert_eq!(&parsed, layer);
+        }
+    }
+
+    #[test]
     fn load_nonexistent_path_returns_defaults() {
         let cfg = OverlayConfig::load(Path::new("/tmp/wanderlay-test-nonexistent-12345.ini"));
         let def = OverlayConfig::default();
@@ -390,6 +462,7 @@ fontSize = 42
 textColor = #FF0000
 bold = false
 panelOpacity = 0.8
+layer = bottom
 position = bottom-left
 marginTop = 10
 marginRight = 20
@@ -409,6 +482,7 @@ y = 200
         assert_eq!(cfg.text_color, "#FF0000");
         assert!(!cfg.bold);
         assert!((cfg.panel_opacity - 0.8).abs() < f64::EPSILON);
+        assert_eq!(cfg.layer, OverlayLayer::Bottom);
         assert_eq!(cfg.position, Position::BottomLeft);
         assert_eq!(cfg.margin_top, 10);
         assert_eq!(cfg.margin_right, 20);

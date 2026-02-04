@@ -1,7 +1,7 @@
 use gtk4::prelude::*;
 use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
-use crate::config::{OverlayConfig, Position};
+use crate::config::{OverlayConfig, OverlayLayer, Position};
 
 const DEFAULT_TEXT: &str = "wanderlay\nEdit ~/.config/wanderlay/config.ini to customise";
 
@@ -48,7 +48,11 @@ impl Overlay {
         } else {
             // Layer shell setup -- must happen before first realization
             window.init_layer_shell();
-            window.set_layer(Layer::Overlay);
+            window.set_layer(match config.layer {
+                OverlayLayer::Bottom => Layer::Bottom,
+                OverlayLayer::Top => Layer::Top,
+                OverlayLayer::Overlay => Layer::Overlay,
+            });
             window.set_keyboard_mode(KeyboardMode::None);
             window.set_exclusive_zone(0);
 
