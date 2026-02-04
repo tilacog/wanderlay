@@ -1,43 +1,48 @@
-use std::sync::mpsc::Sender;
-use std::sync::Mutex;
+use std::sync::{Condvar, Mutex};
 
 use crate::Command;
 
 struct OverlayInterface {
-    sender: Mutex<Sender<Command>>,
+    sender: async_channel::Sender<Command>,
 }
 
-#[zbus::interface(name = "org.wanderlay.Overlay")]
+#[zbus::interface(name = "org.wanderlay.Control")]
 impl OverlayInterface {
     async fn toggle(&self) {
-        let _ = self.sender.lock().unwrap().send(Command::Toggle);
+        let _ = self.sender.send(Command::Toggle).await;
     }
     async fn show(&self) {
-        let _ = self.sender.lock().unwrap().send(Command::Show);
+        let _ = self.sender.send(Command::Show).await;
     }
     async fn hide(&self) {
-        let _ = self.sender.lock().unwrap().send(Command::Hide);
+        let _ = self.sender.send(Command::Hide).await;
     }
 }
 
-pub fn start(sender: Sender<Command>) {
+pub fn start(sender: async_channel::Sender<Command>) {
     std::thread::spawn(move || {
-        let interface = OverlayInterface {
-            sender: Mutex::new(sender),
+        let interface = OverlayInterface { sender };
+
+        let conn = match zbus::blocking::connection::Builder::session()
+            .and_then(|b| b.name("org.wanderlay.Control"))
+            .and_then(|b| b.serve_at("/org/wanderlay/Control", interface))
+            .and_then(zbus::blocking::connection::Builder::build)
+        {
+            Ok(c) => c,
+            Err(e) => {
+                eprintln!("wanderlay: D-Bus service unavailable: {e}");
+                eprintln!(
+                    "wanderlay: is another instance already running? \
+                     Overlay will work but D-Bus control is disabled."
+                );
+                return;
+            }
         };
 
-        let _conn = zbus::blocking::connection::Builder::session()
-            .expect("failed to connect to session bus")
-            .name("org.wanderlay.Overlay")
-            .expect("failed to register bus name")
-            .serve_at("/org/wanderlay/Overlay", interface)
-            .expect("failed to serve D-Bus interface")
-            .build()
-            .expect("failed to build D-Bus connection");
-
-        // Keep the connection alive forever
-        loop {
-            std::thread::park();
-        }
+        // Keep the connection alive.
+        let _ = conn;
+        let pair = (Mutex::new(()), Condvar::new());
+        let guard = pair.0.lock().expect("condvar lock poisoned");
+        let _guard = pair.1.wait(guard);
     });
 }

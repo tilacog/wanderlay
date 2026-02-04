@@ -3,31 +3,64 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::config::{OverlayConfig, Position};
 
+const DEFAULT_TEXT: &str = "\u{2328} Keybindings:\n\u{2022} Super+Enter \u{2014} Terminal\n\u{2022} Ctrl+Alt+H \u{2014} Toggle Overlay";
+
+const BORDER_RADIUS_PX: u32 = 12;
+const PADDING_VERT_PX: u32 = 12;
+const PADDING_HORIZ_PX: u32 = 16;
+
 #[derive(Clone)]
 pub struct Overlay {
     window: gtk4::ApplicationWindow,
     label: gtk4::Label,
     css_provider: gtk4::CssProvider,
+    x11_mode: bool,
 }
 
 impl Overlay {
-    pub fn new(app: &gtk4::Application, config: &OverlayConfig, screen_index: usize) -> Self {
+    pub fn new(
+        app: &gtk4::Application,
+        config: &OverlayConfig,
+        screen_index: usize,
+        x11_mode: bool,
+    ) -> anyhow::Result<Self> {
+        if !x11_mode {
+            let hint = if cfg!(feature = "x11") {
+                "Hint: run with --x11 to use XWayland (works on GNOME)."
+            } else {
+                "Hint: rebuild with the `x11` feature to enable XWayland support."
+            };
+            if !gtk4_layer_shell::is_supported() {
+                anyhow::bail!(
+                    "layer shell protocol not supported by your Wayland compositor.\n\
+                     Ensure you are running a Wayland session (not X11) with a compositor\n\
+                     that supports zwlr_layer_shell_v1 (Sway, Hyprland, etc.).\n\
+                     {hint}"
+                );
+            }
+        }
+
         let window = gtk4::ApplicationWindow::new(app);
 
-        // Layer shell setup — must happen before first realization
-        window.init_layer_shell();
-        window.set_layer(Layer::Overlay);
-        window.set_keyboard_mode(KeyboardMode::None);
-        window.set_exclusive_zone(0);
+        if x11_mode {
+            // In X11 mode we manage the window directly -- no layer-shell.
+            window.set_decorated(false);
+        } else {
+            // Layer shell setup -- must happen before first realization
+            window.init_layer_shell();
+            window.set_layer(Layer::Overlay);
+            window.set_keyboard_mode(KeyboardMode::None);
+            window.set_exclusive_zone(0);
 
-        // Select monitor
-        let display = gtk4::gdk::Display::default().expect("no display");
-        let monitors = display.monitors();
-        if (screen_index as u32) < monitors.n_items() {
-            if let Some(obj) = monitors.item(screen_index as u32) {
-                if let Ok(monitor) = obj.downcast::<gtk4::gdk::Monitor>() {
-                    window.set_monitor(Some(&monitor));
-                }
+            // Select monitor (layer-shell only)
+            let display =
+                gtk4::gdk::Display::default().ok_or_else(|| anyhow::anyhow!("no display found"))?;
+            let monitors = display.monitors();
+            if let Ok(index) = u32::try_from(screen_index)
+                && let Some(obj) = monitors.item(index)
+                && let Ok(monitor) = obj.downcast::<gtk4::gdk::Monitor>()
+            {
+                window.set_monitor(Some(&monitor));
             }
         }
 
@@ -44,6 +77,8 @@ impl Overlay {
         window.set_child(Some(&panel));
 
         // Load a CSS provider for dynamic styling
+        let display =
+            gtk4::gdk::Display::default().ok_or_else(|| anyhow::anyhow!("no display found"))?;
         let css_provider = gtk4::CssProvider::new();
         gtk4::style_context_add_provider_for_display(
             &display,
@@ -55,29 +90,44 @@ impl Overlay {
             window,
             label,
             css_provider,
+            x11_mode,
         };
 
         overlay.apply_config(config);
 
-        // Click-through: set an empty input region every time the surface is mapped
-        let win = overlay.window.clone();
-        overlay.window.connect_map(move |_| {
-            set_empty_input_region(&win);
-        });
+        // Click-through: set an empty input region every time the surface is mapped.
+        // In X11 mode, we additionally configure X11 window properties (dock type,
+        // always-above, sticky, input shape, positioning).
+        if x11_mode {
+            #[cfg(feature = "x11")]
+            {
+                let win = overlay.window.clone();
+                let cfg = config.clone();
+                overlay.window.connect_map(move |_| {
+                    crate::x11::configure_overlay_window(&win, &cfg);
+                });
+            }
+        } else {
+            let win = overlay.window.clone();
+            overlay.window.connect_map(move |_| {
+                set_empty_input_region(&win);
+            });
+        }
 
-        overlay
+        Ok(overlay)
     }
 
     pub fn apply_config(&self, config: &OverlayConfig) {
         // Text
         let text = if config.text.is_empty() {
-            "\u{2328} Keybindings:\n\u{2022} Super+Enter \u{2014} Terminal\n\u{2022} Ctrl+Alt+H \u{2014} Toggle Overlay"
+            DEFAULT_TEXT
         } else {
             &config.text
         };
         self.label.set_text(text);
 
         // CSS
+        let weight = if config.bold { "bold" } else { "normal" };
         let css = format!(
             r#"
             window {{
@@ -85,8 +135,8 @@ impl Overlay {
             }}
             .overlay-panel {{
                 background: rgba(0, 0, 0, {opacity});
-                border-radius: 12px;
-                padding: 12px 16px;
+                border-radius: {BORDER_RADIUS_PX}px;
+                padding: {PADDING_VERT_PX}px {PADDING_HORIZ_PX}px;
             }}
             .overlay-text {{
                 color: {color};
@@ -98,13 +148,14 @@ impl Overlay {
             opacity = config.panel_opacity,
             color = config.text_color,
             size = config.font_size,
-            weight = if config.bold { "bold" } else { "normal" },
             family = config.font_family,
         );
         self.css_provider.load_from_string(&css);
 
-        // Positioning
-        self.apply_position(config);
+        // Positioning: layer-shell anchors only apply in Wayland mode
+        if !self.x11_mode {
+            self.apply_position(config);
+        }
     }
 
     fn apply_position(&self, config: &OverlayConfig) {
@@ -158,7 +209,9 @@ impl Overlay {
 
     pub fn show(&self) {
         self.window.present();
-        set_empty_input_region(&self.window);
+        if !self.x11_mode {
+            set_empty_input_region(&self.window);
+        }
     }
 
     pub fn hide(&self) {

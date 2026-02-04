@@ -1,10 +1,11 @@
 mod config;
 mod dbus;
 mod overlay;
+#[cfg(feature = "x11")]
+mod x11;
 
 use clap::Parser;
 use gtk4::prelude::*;
-use std::time::Duration;
 
 #[derive(Clone, Copy, Debug)]
 pub enum Command {
@@ -24,10 +25,39 @@ struct Cli {
     /// Show overlay immediately on start
     #[arg(long)]
     show: bool,
+
+    /// Use X11/XWayland backend instead of Wayland layer-shell (works on GNOME)
+    #[cfg(feature = "x11")]
+    #[arg(long)]
+    x11: bool,
+}
+
+impl Cli {
+    /// Returns whether X11 mode was requested.
+    ///
+    /// Always returns `false` when the `x11` feature is disabled.
+    fn x11_mode(&self) -> bool {
+        #[cfg(feature = "x11")]
+        {
+            self.x11
+        }
+        #[cfg(not(feature = "x11"))]
+        {
+            false
+        }
+    }
 }
 
 fn main() {
     let cli = Cli::parse();
+
+    #[cfg(feature = "x11")]
+    if cli.x11 {
+        // SAFETY: This is called before any GTK/GDK initialization and before
+        // spawning any threads, so no other thread can be reading environment
+        // variables concurrently.
+        unsafe { std::env::set_var("GDK_BACKEND", "x11") };
+    }
 
     let app = gtk4::Application::new(
         Some("org.wanderlay.Overlay"),
@@ -37,15 +67,24 @@ fn main() {
     app.connect_activate(move |app| {
         let config_path = config::config_path();
         let cfg = config::OverlayConfig::load(&config_path);
-        let ov = overlay::Overlay::new(app, &cfg, cli.screen_index);
 
-        let (tx, rx) = std::sync::mpsc::channel::<Command>();
+        let ov = match overlay::Overlay::new(app, &cfg, cli.screen_index, cli.x11_mode()) {
+            Ok(ov) => ov,
+            Err(e) => {
+                eprintln!("wanderlay: failed to create overlay: {e}");
+                return;
+            }
+        };
 
-        // Poll the command channel from the GTK main loop
+        let (tx, rx) = async_channel::unbounded::<Command>();
+
+        // Process commands from the async channel on the GTK main loop.
+        // Unlike polling with timeout_add_local, this wakes the main loop
+        // only when a command is actually sent -- zero latency, no wasted CPU.
         let ov_cmd = ov.clone();
         let cfg_path = config_path.clone();
-        gtk4::glib::timeout_add_local(Duration::from_millis(50), move || {
-            while let Ok(cmd) = rx.try_recv() {
+        gtk4::glib::spawn_future_local(async move {
+            while let Ok(cmd) = rx.recv().await {
                 match cmd {
                     Command::Toggle => ov_cmd.toggle(),
                     Command::Show => ov_cmd.show(),
@@ -56,7 +95,6 @@ fn main() {
                     }
                 }
             }
-            gtk4::glib::ControlFlow::Continue
         });
 
         // Start D-Bus service
