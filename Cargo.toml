@@ -1,0 +1,12 @@
+[package]
+name = "wanderlay"
+version = "0.1.0"
+edition = "2024"
+
+[dependencies]
+gtk4 = { version = "0.10", features = ["v4_12"] }
+gtk4-layer-shell = "0.7"
+zbus = "5"
+notify = "8"
+configparser = "3"
+clap = { version = "4", features = ["derive"] }
