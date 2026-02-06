@@ -39,6 +39,31 @@ pub fn configure_overlay_window(window: &gtk4::ApplicationWindow, config: &Overl
     }
 }
 
+/// Check whether the mouse pointer is currently within the overlay window bounds.
+///
+/// Opens a fresh X11 connection to query the pointer and window geometry.
+/// Returns `None` if any X11 call fails.
+pub fn is_pointer_over_window(window: &gtk4::ApplicationWindow) -> Option<bool> {
+    let (conn, xid, root) = connect_for_window(window)?;
+
+    let ptr = conn.query_pointer(root).ok()?.reply().ok()?;
+    let coords = conn
+        .translate_coordinates(xid, root, 0, 0)
+        .ok()?
+        .reply()
+        .ok()?;
+    let geo = conn.get_geometry(xid).ok()?.reply().ok()?;
+
+    let win_x = i32::from(coords.dst_x);
+    let win_y = i32::from(coords.dst_y);
+    let win_w = i32::from(geo.width);
+    let win_h = i32::from(geo.height);
+    let ptr_x = i32::from(ptr.root_x);
+    let ptr_y = i32::from(ptr.root_y);
+
+    Some(ptr_x >= win_x && ptr_x < win_x + win_w && ptr_y >= win_y && ptr_y < win_y + win_h)
+}
+
 /// Send `_NET_WM_STATE` client messages to add ABOVE, STICKY, `SKIP_TASKBAR`,
 /// and `SKIP_PAGER` states on an already-mapped window.
 ///

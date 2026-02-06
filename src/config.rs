@@ -12,6 +12,7 @@ const DEFAULT_FONT_FAMILY: &str = "monospace";
 const DEFAULT_FONT_SIZE: i32 = 28;
 const DEFAULT_TEXT_COLOR: &str = "#FFFFFF";
 const DEFAULT_PANEL_OPACITY: f64 = 0.35;
+const DEFAULT_DIM_ON_HOVER: u32 = 0;
 const DEFAULT_MARGIN: i32 = 16;
 const FALLBACK_HOME: &str = "/tmp/wanderlay-fallback";
 
@@ -106,6 +107,7 @@ pub struct OverlayConfig {
     pub text_color: String,
     pub bold: bool,
     pub panel_opacity: f64,
+    pub dim_on_hover: u32,
     pub layer: OverlayLayer,
     pub position: Position,
     pub margin_top: i32,
@@ -130,6 +132,7 @@ impl Default for OverlayConfig {
             text_color: String::from(DEFAULT_TEXT_COLOR),
             bold: true,
             panel_opacity: DEFAULT_PANEL_OPACITY,
+            dim_on_hover: DEFAULT_DIM_ON_HOVER,
             layer: OverlayLayer::default(),
             position: Position::default(),
             margin_top: DEFAULT_MARGIN,
@@ -186,6 +189,7 @@ impl OverlayConfig {
         // Validate and clamp parsed values
         cfg.font_size = cfg.font_size.clamp(1, 1000);
         cfg.panel_opacity = cfg.panel_opacity.clamp(0.0, 1.0);
+        cfg.dim_on_hover = cfg.dim_on_hover.clamp(0, 10_000);
         cfg.margin_top = cfg.margin_top.clamp(0, 10000);
         cfg.margin_right = cfg.margin_right.clamp(0, 10000);
         cfg.margin_bottom = cfg.margin_bottom.clamp(0, 10000);
@@ -316,6 +320,7 @@ mod tests {
         assert_eq!(cfg.text_color, "#FFFFFF");
         assert!(cfg.bold);
         assert!((cfg.panel_opacity - 0.35).abs() < f64::EPSILON);
+        assert_eq!(cfg.dim_on_hover, 0);
         assert_eq!(cfg.layer, OverlayLayer::Overlay);
         assert_eq!(cfg.position, Position::TopRight);
         assert_eq!(cfg.margin_top, 16);
@@ -571,6 +576,22 @@ y = 200
         std::fs::write(&path, "textColor = \"\"\n").unwrap();
         let cfg = OverlayConfig::load(&path);
         assert_eq!(cfg.text_color, DEFAULT_TEXT_COLOR);
+
+        std::fs::remove_file(&path).ok();
+    }
+
+    #[test]
+    fn validation_clamps_dim_on_hover() {
+        let dir = std::env::temp_dir();
+        let path = dir.join("wanderlay-test-dim-on-hover.toml");
+
+        std::fs::write(&path, "dimOnHover = 99999\n").unwrap();
+        let cfg = OverlayConfig::load(&path);
+        assert_eq!(cfg.dim_on_hover, 10_000);
+
+        std::fs::write(&path, "dimOnHover = 500\n").unwrap();
+        let cfg = OverlayConfig::load(&path);
+        assert_eq!(cfg.dim_on_hover, 500);
 
         std::fs::remove_file(&path).ok();
     }
