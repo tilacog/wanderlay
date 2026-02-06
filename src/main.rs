@@ -22,9 +22,9 @@ struct Cli {
     #[arg(long, default_value_t = 0)]
     screen_index: usize,
 
-    /// Show overlay immediately on start
+    /// Start with the overlay hidden (default is visible)
     #[arg(long)]
-    show: bool,
+    hidden: bool,
 
     /// Use X11/XWayland backend instead of Wayland layer-shell (works on GNOME)
     #[cfg(feature = "x11")]
@@ -103,7 +103,7 @@ fn main() {
             }
         });
 
-        if cli.show {
+        if !cli.hidden {
             ov.show();
         }
     });

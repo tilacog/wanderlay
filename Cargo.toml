@@ -11,7 +11,8 @@ x11 = ["dep:gdk4-x11", "dep:x11rb"]
 anyhow = "1"
 async-channel = "2"
 clap = { version = "4", features = ["derive"] }
-configparser = "3"
+serde = { version = "1", features = ["derive"] }
+toml = "0.8"
 dirs = "6"
 gdk4-x11 = { version = "0.10", optional = true }
 gtk4 = { version = "0.10", features = ["v4_12"] }

@@ -1,5 +1,5 @@
-use configparser::ini::Ini;
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
+use serde::Deserialize;
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::str::FromStr;
@@ -13,9 +13,9 @@ const DEFAULT_FONT_SIZE: i32 = 28;
 const DEFAULT_TEXT_COLOR: &str = "#FFFFFF";
 const DEFAULT_PANEL_OPACITY: f64 = 0.35;
 const DEFAULT_MARGIN: i32 = 16;
-const CONFIG_SECTION: &str = "General";
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "lowercase")]
 pub enum OverlayLayer {
     Bottom,
     Top,
@@ -46,7 +46,8 @@ impl fmt::Display for OverlayLayer {
     }
 }
 
-#[derive(Debug, Clone, Default, PartialEq)]
+#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[serde(rename_all = "kebab-case")]
 pub enum Position {
     TopLeft,
     #[default]
@@ -83,10 +84,12 @@ impl fmt::Display for Position {
     }
 }
 
-#[derive(Debug, Clone)]
+#[derive(Debug, Clone, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields, default)]
 pub struct OverlayConfig {
     pub text: String,
-    pub text_file: Option<PathBuf>,
+    #[serde(default, rename = "textFile")]
+    text_file_raw: Option<String>,
     pub font_family: String,
     pub font_size: i32,
     pub text_color: String,
@@ -100,13 +103,17 @@ pub struct OverlayConfig {
     pub margin_left: i32,
     pub x: i32,
     pub y: i32,
+    #[serde(skip)]
+    pub text_file: Option<PathBuf>,
+    #[serde(skip)]
+    pub warnings: Vec<String>,
 }
 
 impl Default for OverlayConfig {
     fn default() -> Self {
         Self {
             text: String::new(),
-            text_file: None,
+            text_file_raw: None,
             font_family: String::from(DEFAULT_FONT_FAMILY),
             font_size: DEFAULT_FONT_SIZE,
             text_color: String::from(DEFAULT_TEXT_COLOR),
@@ -120,27 +127,10 @@ impl Default for OverlayConfig {
             margin_left: DEFAULT_MARGIN,
             x: 0,
             y: 0,
+            text_file: None,
+            warnings: Vec::new(),
         }
     }
-}
-
-/// Helper to extract an `i32` from configparser, converting its `Result<Option<i64>, _>` to
-/// a plain `Option<i32>` via saturating conversion.
-fn get_int(ini: &Ini, key: &str) -> Option<i32> {
-    ini.getint(CONFIG_SECTION, key)
-        .ok()
-        .flatten()
-        .map(|v| i32::try_from(v.clamp(i64::from(i32::MIN), i64::from(i32::MAX))).unwrap_or(0))
-}
-
-/// Helper to extract a `bool` from configparser.
-fn get_bool(ini: &Ini, key: &str) -> Option<bool> {
-    ini.getbool(CONFIG_SECTION, key).ok().flatten()
-}
-
-/// Helper to extract an `f64` from configparser.
-fn get_float(ini: &Ini, key: &str) -> Option<f64> {
-    ini.getfloat(CONFIG_SECTION, key).ok().flatten()
 }
 
 /// Returns true if `color` looks like a valid CSS color value.
@@ -159,69 +149,27 @@ fn is_valid_css_color(color: &str) -> bool {
 
 impl OverlayConfig {
     pub fn load(path: &Path) -> Self {
-        let mut cfg = Self::default();
+        let Ok(content) = std::fs::read_to_string(path) else {
+            return Self::default();
+        };
 
-        if !path.exists() {
-            return cfg;
-        }
+        let mut cfg: Self = match toml::from_str(&content) {
+            Ok(c) => c,
+            Err(e) => {
+                let mut cfg = Self::default();
+                cfg.warnings.push(format!("failed to parse config: {e}"));
+                eprintln!("wanderlay: failed to parse config: {e}");
+                return cfg;
+            }
+        };
 
-        let mut ini = Ini::new();
-        // Don't treat '#' as a comment character — it's used in hex color values
-        ini.set_comment_symbols(&[';']);
-        if ini.load(path).is_err() {
-            eprintln!("wanderlay: failed to parse config: {}", path.display());
-            return cfg;
-        }
-
-        // Text: textFile takes priority over text
-        if let Some(text_file) = ini.get(CONFIG_SECTION, "textFile") {
-            let expanded = expand_home(&text_file);
-            if let Ok(content) = std::fs::read_to_string(&expanded) {
-                cfg.text = content.trim_end_matches('\n').to_string();
+        // textFile takes priority over text
+        if let Some(raw_path) = cfg.text_file_raw.take() {
+            let expanded = expand_home(&raw_path);
+            if let Ok(file_content) = std::fs::read_to_string(&expanded) {
+                cfg.text = file_content.trim_end_matches('\n').to_string();
                 cfg.text_file = Some(expanded);
             }
-        } else if let Some(text) = ini.get(CONFIG_SECTION, "text") {
-            cfg.text = text.replace("\\n", "\n");
-        }
-
-        if let Some(v) = ini.get(CONFIG_SECTION, "fontFamily") {
-            cfg.font_family = v;
-        }
-        if let Some(v) = get_int(&ini, "fontSize") {
-            cfg.font_size = v;
-        }
-        if let Some(v) = ini.get(CONFIG_SECTION, "textColor") {
-            cfg.text_color = v;
-        }
-        if let Some(v) = get_bool(&ini, "bold") {
-            cfg.bold = v;
-        }
-        if let Some(v) = get_float(&ini, "panelOpacity") {
-            cfg.panel_opacity = v;
-        }
-        if let Some(v) = ini.get(CONFIG_SECTION, "layer") {
-            cfg.layer = v.parse().unwrap_or_default();
-        }
-        if let Some(v) = ini.get(CONFIG_SECTION, "position") {
-            cfg.position = v.parse().unwrap_or_default();
-        }
-        if let Some(v) = get_int(&ini, "marginTop") {
-            cfg.margin_top = v;
-        }
-        if let Some(v) = get_int(&ini, "marginRight") {
-            cfg.margin_right = v;
-        }
-        if let Some(v) = get_int(&ini, "marginBottom") {
-            cfg.margin_bottom = v;
-        }
-        if let Some(v) = get_int(&ini, "marginLeft") {
-            cfg.margin_left = v;
-        }
-        if let Some(v) = get_int(&ini, "x") {
-            cfg.x = v;
-        }
-        if let Some(v) = get_int(&ini, "y") {
-            cfg.y = v;
         }
 
         // Validate and clamp parsed values
@@ -235,11 +183,15 @@ impl OverlayConfig {
         cfg.y = cfg.y.clamp(0, 10000);
 
         if !is_valid_css_color(&cfg.text_color) {
-            eprintln!(
-                "wanderlay: invalid text_color '{}', resetting to default '{DEFAULT_TEXT_COLOR}'",
+            cfg.warnings.push(format!(
+                "invalid textColor '{}', using default '{DEFAULT_TEXT_COLOR}'",
                 cfg.text_color
-            );
+            ));
             cfg.text_color = String::from(DEFAULT_TEXT_COLOR);
+        }
+
+        for w in &cfg.warnings {
+            eprintln!("wanderlay: {w}");
         }
 
         cfg
@@ -252,7 +204,7 @@ pub fn config_path() -> PathBuf {
     }
     let mut p = dirs_config_path();
     p.push("wanderlay");
-    p.push("config.ini");
+    p.push("config.toml");
     p
 }
 
@@ -442,7 +394,7 @@ mod tests {
 
     #[test]
     fn load_nonexistent_path_returns_defaults() {
-        let cfg = OverlayConfig::load(Path::new("/tmp/wanderlay-test-nonexistent-12345.ini"));
+        let cfg = OverlayConfig::load(Path::new("/tmp/wanderlay-test-nonexistent-12345"));
         let def = OverlayConfig::default();
         assert_eq!(cfg.font_size, def.font_size);
         assert_eq!(cfg.text_color, def.text_color);
@@ -451,26 +403,25 @@ mod tests {
     }
 
     #[test]
-    fn load_valid_ini_parses_correctly() {
+    fn load_valid_toml_parses_correctly() {
         let dir = std::env::temp_dir();
-        let path = dir.join("wanderlay-test-valid.ini");
-        let content = "\
-[General]
-text = hello\\nworld
-fontFamily = serif
+        let path = dir.join("wanderlay-test-valid.toml");
+        let content = r##"
+text = "hello\nworld"
+fontFamily = "serif"
 fontSize = 42
-textColor = #FF0000
+textColor = "#FF0000"
 bold = false
 panelOpacity = 0.8
-layer = bottom
-position = bottom-left
+layer = "bottom"
+position = "bottom-left"
 marginTop = 10
 marginRight = 20
 marginBottom = 30
 marginLeft = 40
 x = 100
 y = 200
-";
+"##;
         std::fs::write(&path, content).unwrap();
         let cfg = OverlayConfig::load(&path);
         std::fs::remove_file(&path).ok();
@@ -490,6 +441,7 @@ y = 200
         assert_eq!(cfg.margin_left, 40);
         assert_eq!(cfg.x, 100);
         assert_eq!(cfg.y, 200);
+        assert!(cfg.warnings.is_empty());
     }
 
     #[test]
@@ -500,9 +452,9 @@ y = 200
         // SAFETY: this test is run single-threaded (cargo test runs each test
         // function sequentially within a process; no other thread reads this
         // env var concurrently in test context).
-        unsafe { std::env::set_var(key, "/custom/path/config.ini") };
+        unsafe { std::env::set_var(key, "/custom/path/config.toml") };
         let p = config_path();
-        assert_eq!(p, PathBuf::from("/custom/path/config.ini"));
+        assert_eq!(p, PathBuf::from("/custom/path/config.toml"));
 
         // Restore
         unsafe {
@@ -538,20 +490,20 @@ y = 200
     #[test]
     fn validation_clamps_font_size() {
         let dir = std::env::temp_dir();
-        let path = dir.join("wanderlay-test-fontsize.ini");
+        let path = dir.join("wanderlay-test-fontsize.toml");
 
         // fontSize too large
-        std::fs::write(&path, "[General]\nfontSize = 9999\n").unwrap();
+        std::fs::write(&path, "fontSize = 9999\n").unwrap();
         let cfg = OverlayConfig::load(&path);
         assert_eq!(cfg.font_size, 1000);
 
         // fontSize too small
-        std::fs::write(&path, "[General]\nfontSize = -5\n").unwrap();
+        std::fs::write(&path, "fontSize = -5\n").unwrap();
         let cfg = OverlayConfig::load(&path);
         assert_eq!(cfg.font_size, 1);
 
         // fontSize zero
-        std::fs::write(&path, "[General]\nfontSize = 0\n").unwrap();
+        std::fs::write(&path, "fontSize = 0\n").unwrap();
         let cfg = OverlayConfig::load(&path);
         assert_eq!(cfg.font_size, 1);
 
@@ -561,13 +513,13 @@ y = 200
     #[test]
     fn validation_clamps_opacity() {
         let dir = std::env::temp_dir();
-        let path = dir.join("wanderlay-test-opacity.ini");
+        let path = dir.join("wanderlay-test-opacity.toml");
 
-        std::fs::write(&path, "[General]\npanelOpacity = 2.5\n").unwrap();
+        std::fs::write(&path, "panelOpacity = 2.5\n").unwrap();
         let cfg = OverlayConfig::load(&path);
         assert!((cfg.panel_opacity - 1.0).abs() < f64::EPSILON);
 
-        std::fs::write(&path, "[General]\npanelOpacity = -0.5\n").unwrap();
+        std::fs::write(&path, "panelOpacity = -0.5\n").unwrap();
         let cfg = OverlayConfig::load(&path);
         assert!((cfg.panel_opacity - 0.0).abs() < f64::EPSILON);
 
@@ -577,38 +529,38 @@ y = 200
     #[test]
     fn validation_resets_invalid_color() {
         let dir = std::env::temp_dir();
-        let path = dir.join("wanderlay-test-color.ini");
+        let path = dir.join("wanderlay-test-color.toml");
 
         // Invalid: not a hex color and not alphabetic
-        std::fs::write(&path, "[General]\ntextColor = 123abc\n").unwrap();
+        std::fs::write(&path, "textColor = \"123abc\"\n").unwrap();
         let cfg = OverlayConfig::load(&path);
         assert_eq!(cfg.text_color, DEFAULT_TEXT_COLOR);
+        assert!(cfg.warnings.iter().any(|w| w.contains("textColor")));
 
         // Invalid: hex with wrong length
-        std::fs::write(&path, "[General]\ntextColor = #12345\n").unwrap();
+        std::fs::write(&path, "textColor = \"#12345\"\n").unwrap();
         let cfg = OverlayConfig::load(&path);
         assert_eq!(cfg.text_color, DEFAULT_TEXT_COLOR);
+        assert!(cfg.warnings.iter().any(|w| w.contains("textColor")));
 
         // Valid hex colors
-        std::fs::write(&path, "[General]\ntextColor = #FFF\n").unwrap();
+        std::fs::write(&path, "textColor = \"#FFF\"\n").unwrap();
         let cfg = OverlayConfig::load(&path);
         assert_eq!(cfg.text_color, "#FFF");
 
-        std::fs::write(&path, "[General]\ntextColor = #AABB00CC\n").unwrap();
+        std::fs::write(&path, "textColor = \"#AABB00CC\"\n").unwrap();
         let cfg = OverlayConfig::load(&path);
         assert_eq!(cfg.text_color, "#AABB00CC");
 
         // Valid named color
-        std::fs::write(&path, "[General]\ntextColor = red\n").unwrap();
+        std::fs::write(&path, "textColor = \"red\"\n").unwrap();
         let cfg = OverlayConfig::load(&path);
         assert_eq!(cfg.text_color, "red");
 
         // Empty string is invalid
-        std::fs::write(&path, "[General]\ntextColor = \n").unwrap();
+        std::fs::write(&path, "textColor = \"\"\n").unwrap();
         let cfg = OverlayConfig::load(&path);
-        // configparser may return None for empty value, so default is used
-        // Either way the result should be valid
-        assert!(is_valid_css_color(&cfg.text_color));
+        assert_eq!(cfg.text_color, DEFAULT_TEXT_COLOR);
 
         std::fs::remove_file(&path).ok();
     }
@@ -616,9 +568,9 @@ y = 200
     #[test]
     fn validation_clamps_margins() {
         let dir = std::env::temp_dir();
-        let path = dir.join("wanderlay-test-margins.ini");
+        let path = dir.join("wanderlay-test-margins.toml");
 
-        std::fs::write(&path, "[General]\nmarginTop = 99999\nmarginLeft = -10\n").unwrap();
+        std::fs::write(&path, "marginTop = 99999\nmarginLeft = -10\n").unwrap();
         let cfg = OverlayConfig::load(&path);
         assert_eq!(cfg.margin_top, 10000);
         assert_eq!(cfg.margin_left, 0);
@@ -651,10 +603,10 @@ y = 200
     fn load_text_file_sets_path_and_content() {
         let dir = std::env::temp_dir();
         let text_path = dir.join("wanderlay-test-textfile.txt");
-        let config_path = dir.join("wanderlay-test-textfile.ini");
+        let config_path = dir.join("wanderlay-test-textfile.toml");
 
         std::fs::write(&text_path, "hello from file\n").unwrap();
-        let content = format!("[General]\ntextFile = {}\n", text_path.display());
+        let content = format!("textFile = \"{}\"\n", text_path.display());
         std::fs::write(&config_path, content).unwrap();
 
         let cfg = OverlayConfig::load(&config_path);
@@ -669,11 +621,11 @@ y = 200
     #[test]
     fn load_text_file_nonexistent_leaves_none() {
         let dir = std::env::temp_dir();
-        let config_path = dir.join("wanderlay-test-textfile-noexist.ini");
+        let config_path = dir.join("wanderlay-test-textfile-noexist.toml");
 
         std::fs::write(
             &config_path,
-            "[General]\ntextFile = /tmp/wanderlay-nonexistent-file-12345.txt\n",
+            "textFile = \"/tmp/wanderlay-nonexistent-file-12345.txt\"\n",
         )
         .unwrap();
 
@@ -683,5 +635,30 @@ y = 200
 
         assert_eq!(cfg.text, "");
         assert_eq!(cfg.text_file, None);
+    }
+
+    #[test]
+    fn unknown_keys_produce_warnings() {
+        let dir = std::env::temp_dir();
+        let path = dir.join("wanderlay-test-unknown-keys.toml");
+
+        std::fs::write(&path, "overlayLayer = \"bottom\"\nfooBar = 42\n").unwrap();
+        let cfg = OverlayConfig::load(&path);
+        std::fs::remove_file(&path).ok();
+
+        assert_eq!(cfg.warnings.len(), 1);
+        assert!(cfg.warnings[0].contains("unknown field"));
+    }
+
+    #[test]
+    fn valid_keys_produce_no_warnings() {
+        let dir = std::env::temp_dir();
+        let path = dir.join("wanderlay-test-valid-keys.toml");
+
+        std::fs::write(&path, "fontSize = 20\nposition = \"top-left\"\n").unwrap();
+        let cfg = OverlayConfig::load(&path);
+        std::fs::remove_file(&path).ok();
+
+        assert!(cfg.warnings.is_empty());
     }
 }

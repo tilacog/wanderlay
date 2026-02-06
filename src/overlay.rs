@@ -3,7 +3,7 @@ use gtk4_layer_shell::{Edge, KeyboardMode, Layer, LayerShell};
 
 use crate::config::{OverlayConfig, OverlayLayer, Position};
 
-const DEFAULT_TEXT: &str = "wanderlay\nEdit ~/.config/wanderlay/config.ini to customise";
+const DEFAULT_TEXT: &str = "wanderlay\nEdit ~/.config/wanderlay/config.toml to customise";
 
 const BORDER_RADIUS_PX: u32 = 12;
 const PADDING_VERT_PX: u32 = 12;
@@ -100,18 +100,24 @@ impl Overlay {
         overlay.apply_config(config);
 
         // Click-through: set an empty input region every time the surface is mapped.
-        // In X11 mode, we additionally configure X11 window properties (dock type,
-        // always-above, sticky, input shape, positioning).
+        // In X11 mode, configure window properties at realize time (before
+        // mapping) so the WM sees our position hints and state atoms when it
+        // processes the map request.
         if x11_mode {
             #[cfg(feature = "x11")]
             {
                 let win = overlay.window.clone();
                 let cfg = config.clone();
-                overlay.window.connect_map(move |_| {
+                overlay.window.connect_realize(move |_| {
                     crate::x11::configure_overlay_window(&win, &cfg);
-                    set_empty_input_region(&win);
                 });
             }
+            let win = overlay.window.clone();
+            overlay.window.connect_map(move |_| {
+                set_empty_input_region(&win);
+                #[cfg(feature = "x11")]
+                crate::x11::apply_wm_state(&win);
+            });
         } else {
             let win = overlay.window.clone();
             overlay.window.connect_map(move |_| {
@@ -123,13 +129,23 @@ impl Overlay {
     }
 
     pub fn apply_config(&self, config: &OverlayConfig) {
-        // Text
-        let text = if config.text.is_empty() {
-            DEFAULT_TEXT
+        // Text — show warnings instead of normal content when present
+        if config.warnings.is_empty() {
+            let text = if config.text.is_empty() {
+                DEFAULT_TEXT
+            } else {
+                &config.text
+            };
+            self.label.set_text(text);
         } else {
-            &config.text
-        };
-        self.label.set_text(text);
+            let msg = config
+                .warnings
+                .iter()
+                .map(|w| format!("wanderlay: {w}"))
+                .collect::<Vec<_>>()
+                .join("\n");
+            self.label.set_text(&msg);
+        }
 
         // CSS
         let weight = if config.bold { "bold" } else { "normal" };
@@ -157,8 +173,11 @@ impl Overlay {
         );
         self.css_provider.load_from_string(&css);
 
-        // Positioning: layer-shell anchors only apply in Wayland mode
-        if !self.x11_mode {
+        // Positioning
+        if self.x11_mode {
+            #[cfg(feature = "x11")]
+            crate::x11::reposition_overlay_window(&self.window, config);
+        } else {
             self.apply_position(config);
         }
     }
