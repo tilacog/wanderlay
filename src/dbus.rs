@@ -1,5 +1,3 @@
-use std::sync::{Condvar, Mutex};
-
 use crate::Command;
 
 struct OverlayInterface {
@@ -39,10 +37,10 @@ pub fn start(sender: async_channel::Sender<Command>) {
             }
         };
 
-        // Keep the connection alive.
-        let _ = conn;
-        let pair = (Mutex::new(()), Condvar::new());
-        let guard = pair.0.lock().expect("condvar lock poisoned");
-        let _guard = pair.1.wait(guard);
+        // Keep the connection alive by blocking this thread forever.
+        let _conn = conn;
+        loop {
+            std::thread::park();
+        }
     });
 }

@@ -2,6 +2,14 @@
 name = "wanderlay"
 version = "0.1.0"
 edition = "2024"
+rust-version = "1.85"
+license = "GPL-3.0-only"
+description = "Click-through, always-on-top text overlay for GNOME Wayland"
+repository = "https://github.com/tilacog/wanderlay"
+readme = "README.md"
+keywords = ["wayland", "overlay", "gtk4", "gnome", "layer-shell"]
+categories = ["gui"]
+exclude = [".github/", ".claude/", "CLAUDE.md", "justfile", "clippy.toml", ".rustfmt.toml"]
 
 [features]
 default = ["x11"]

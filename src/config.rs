@@ -13,6 +13,7 @@ const DEFAULT_FONT_SIZE: i32 = 28;
 const DEFAULT_TEXT_COLOR: &str = "#FFFFFF";
 const DEFAULT_PANEL_OPACITY: f64 = 0.35;
 const DEFAULT_MARGIN: i32 = 16;
+const FALLBACK_HOME: &str = "/tmp/wanderlay-fallback";
 
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -27,11 +28,15 @@ impl FromStr for OverlayLayer {
     type Err = ();
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.trim().to_lowercase().as_str() {
-            "bottom" => Ok(Self::Bottom),
-            "top" => Ok(Self::Top),
-            "overlay" => Ok(Self::Overlay),
-            _ => Err(()),
+        let s = s.trim();
+        if s.eq_ignore_ascii_case("bottom") {
+            Ok(Self::Bottom)
+        } else if s.eq_ignore_ascii_case("top") {
+            Ok(Self::Top)
+        } else if s.eq_ignore_ascii_case("overlay") {
+            Ok(Self::Overlay)
+        } else {
+            Err(())
         }
     }
 }
@@ -61,13 +66,19 @@ impl FromStr for Position {
     type Err = ();
 
     fn from_str(s: &str) -> Result<Self, Self::Err> {
-        match s.trim().to_lowercase().as_str() {
-            "top-left" => Ok(Self::TopLeft),
-            "top-right" => Ok(Self::TopRight),
-            "bottom-left" => Ok(Self::BottomLeft),
-            "bottom-right" => Ok(Self::BottomRight),
-            "custom" => Ok(Self::Custom),
-            _ => Err(()),
+        let s = s.trim();
+        if s.eq_ignore_ascii_case("top-left") {
+            Ok(Self::TopLeft)
+        } else if s.eq_ignore_ascii_case("top-right") {
+            Ok(Self::TopRight)
+        } else if s.eq_ignore_ascii_case("bottom-left") {
+            Ok(Self::BottomLeft)
+        } else if s.eq_ignore_ascii_case("bottom-right") {
+            Ok(Self::BottomRight)
+        } else if s.eq_ignore_ascii_case("custom") {
+            Ok(Self::Custom)
+        } else {
+            Err(())
         }
     }
 }
@@ -228,10 +239,14 @@ pub fn watch(
             .expect("failed to create file watcher");
 
         if config_path.exists() {
-            let _ = watcher.watch(&config_path, RecursiveMode::NonRecursive);
+            if let Err(e) = watcher.watch(&config_path, RecursiveMode::NonRecursive) {
+                eprintln!("wanderlay: failed to watch config file: {e}");
+            }
         }
         if let Some(ref dir) = config_dir {
-            let _ = watcher.watch(dir, RecursiveMode::NonRecursive);
+            if let Err(e) = watcher.watch(dir, RecursiveMode::NonRecursive) {
+                eprintln!("wanderlay: failed to watch config directory: {e}");
+            }
         }
 
         let mut watched_text_file: Option<PathBuf> = None;
@@ -265,16 +280,13 @@ fn update_text_file_watch(
 }
 
 fn dirs_config_path() -> PathBuf {
-    if let Ok(xdg) = std::env::var("XDG_CONFIG_HOME") {
-        return PathBuf::from(xdg);
-    }
     if let Some(config) = dirs::config_dir() {
         return config;
     }
     // Last resort: fall back to $HOME/.config
     let home = std::env::var("HOME").unwrap_or_else(|_| {
-        eprintln!("wanderlay: $HOME is not set, using /tmp/wanderlay-fallback as config base");
-        String::from("/tmp/wanderlay-fallback")
+        eprintln!("wanderlay: $HOME is not set, using {FALLBACK_HOME} as config base");
+        String::from(FALLBACK_HOME)
     });
     PathBuf::from(home).join(".config")
 }
@@ -282,9 +294,7 @@ fn dirs_config_path() -> PathBuf {
 fn expand_home(path: &str) -> PathBuf {
     if let Some(rest) = path.strip_prefix("~/") {
         let home = dirs::home_dir().unwrap_or_else(|| {
-            PathBuf::from(
-                std::env::var("HOME").unwrap_or_else(|_| String::from("/tmp/wanderlay-fallback")),
-            )
+            PathBuf::from(std::env::var("HOME").unwrap_or_else(|_| String::from(FALLBACK_HOME)))
         });
         home.join(rest)
     } else {

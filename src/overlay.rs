@@ -173,10 +173,13 @@ impl Overlay {
         );
         self.css_provider.load_from_string(&css);
 
-        // Positioning
+        // Positioning — skip X11 reposition before the window is realized
+        // (the connect_realize callback handles the initial position).
         if self.x11_mode {
             #[cfg(feature = "x11")]
-            crate::x11::reposition_overlay_window(&self.window, config);
+            if self.window.is_realized() {
+                crate::x11::reposition_overlay_window(&self.window, config);
+            }
         } else {
             self.apply_position(config);
         }

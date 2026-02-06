@@ -12,6 +12,14 @@ const P_POSITION: u32 = 1 << 2;
 /// Number of 32-bit fields in the ICCCM `WM_SIZE_HINTS` structure.
 const WM_SIZE_HINTS_LEN: usize = 18;
 
+/// EWMH state atoms applied to the overlay window.
+const WM_STATE_ATOMS: &[&[u8]] = &[
+    b"_NET_WM_STATE_ABOVE",
+    b"_NET_WM_STATE_STICKY",
+    b"_NET_WM_STATE_SKIP_TASKBAR",
+    b"_NET_WM_STATE_SKIP_PAGER",
+];
+
 /// Configure an overlay window using X11 properties.
 ///
 /// Called at realize time (before mapping) so the WM sees our state atoms
@@ -47,16 +55,9 @@ pub fn apply_wm_state(window: &gtk4::ApplicationWindow) {
         return;
     };
 
-    let atom_names: &[&[u8]] = &[
-        b"_NET_WM_STATE_ABOVE",
-        b"_NET_WM_STATE_STICKY",
-        b"_NET_WM_STATE_SKIP_TASKBAR",
-        b"_NET_WM_STATE_SKIP_PAGER",
-    ];
-
     let mask = xproto::EventMask::SUBSTRUCTURE_REDIRECT | xproto::EventMask::SUBSTRUCTURE_NOTIFY;
 
-    for name in atom_names {
+    for name in WM_STATE_ATOMS {
         let Some(atom) = intern(&conn, name) else {
             continue;
         };
@@ -118,6 +119,7 @@ fn connect_for_window(window: &gtk4::ApplicationWindow) -> Option<(impl Connecti
     #[allow(clippy::cast_possible_truncation)]
     let xid = x11_surface.xid() as u32;
 
+    // Same truncation rationale as xid above — root window IDs are 32-bit.
     #[allow(clippy::cast_possible_truncation)]
     let root = x11_display.xrootwindow() as u32;
 
@@ -138,14 +140,7 @@ fn set_wm_state_property(conn: &impl Connection, xid: u32) {
         return;
     };
 
-    let atom_names: &[&[u8]] = &[
-        b"_NET_WM_STATE_ABOVE",
-        b"_NET_WM_STATE_STICKY",
-        b"_NET_WM_STATE_SKIP_TASKBAR",
-        b"_NET_WM_STATE_SKIP_PAGER",
-    ];
-
-    let atoms: Vec<u32> = atom_names
+    let atoms: Vec<u32> = WM_STATE_ATOMS
         .iter()
         .filter_map(|name| intern(conn, name))
         .collect();
@@ -291,23 +286,18 @@ fn compute_window_position(window: &gtk4::ApplicationWindow, config: &OverlayCon
 
 /// Intern an atom, returning `None` and logging a warning on failure.
 fn intern(conn: &impl Connection, name: &[u8]) -> Option<u32> {
-    match conn.intern_atom(false, name) {
-        Ok(cookie) => match cookie.reply() {
-            Ok(reply) => Some(reply.atom),
-            Err(e) => {
-                eprintln!(
-                    "wanderlay: x11: failed to intern atom '{}': {e}",
-                    String::from_utf8_lossy(name)
-                );
-                None
-            }
-        },
-        Err(e) => {
-            eprintln!(
-                "wanderlay: x11: failed to intern atom '{}': {e}",
-                String::from_utf8_lossy(name)
-            );
-            None
-        }
+    let atom = conn
+        .intern_atom(false, name)
+        .ok()
+        .and_then(|cookie| cookie.reply().ok())
+        .map(|reply| reply.atom);
+
+    if atom.is_none() {
+        eprintln!(
+            "wanderlay: x11: failed to intern atom '{}'",
+            String::from_utf8_lossy(name)
+        );
     }
+
+    atom
 }

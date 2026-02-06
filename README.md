@@ -23,41 +23,42 @@ cargo build --release
 ## Usage
 
 ```bash
-wanderlay --show                  # show on primary monitor
-wanderlay --show --screen-index 1 # show on second monitor
+wanderlay                         # show on primary monitor
+wanderlay --screen-index 1        # show on second monitor
+wanderlay --hidden                # start hidden (toggle via D-Bus)
+wanderlay --x11                   # use XWayland backend (works on GNOME)
 ```
 
 ### D-Bus control
 
 ```bash
 dbus-send --session --type=method_call \
-  --dest=org.wanderlay.Overlay \
-  /org/wanderlay/Overlay \
-  org.wanderlay.Overlay.Toggle
+  --dest=org.wanderlay.Control \
+  /org/wanderlay/Control \
+  org.wanderlay.Control.Toggle
 ```
 
 Methods: `Toggle`, `Show`, `Hide`.
 
 ## Configuration
 
-`~/.config/wanderlay/config.ini` (override with `WANDERLAY_CONFIG` env var):
+`~/.config/wanderlay/config.toml` (override with `WANDERLAY_CONFIG` env var):
 
-```ini
-[General]
-text = ⌨ Keybindings:\n• Super+Enter — Terminal
-fontFamily = monospace
+```toml
+text = "hello\nworld"
+fontFamily = "monospace"
 fontSize = 28
-textColor = #FFFFFF
+textColor = "#FFFFFF"
 bold = true
 panelOpacity = 0.35
-position = top-right
+position = "top-right"
 marginTop = 16
 marginRight = 16
 marginBottom = 16
 marginLeft = 16
 ```
 
-Use `textFile = ~/path/to/file.txt` to load text from a file instead.
+Use `textFile = "~/path/to/file.txt"` to load text from a file instead.
 
 Position options: `top-left`, `top-right`, `bottom-left`, `bottom-right`, `custom` (with `x`/`y`).
 
@@ -65,4 +66,4 @@ Changes are applied live without restarting.
 
 ## License
 
-MIT
+GPL-3.0-only. See [LICENSE](LICENSE) for the full text.
