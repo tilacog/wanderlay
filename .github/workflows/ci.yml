@@ -12,13 +12,13 @@ jobs:
   check:
     name: fmt / clippy / test
     runs-on: ubuntu-latest
+    container:
+      image: archlinux:latest
     steps:
-      - uses: actions/checkout@v4
-
       - name: Install system dependencies
-        run: |
-          sudo apt-get update
-          sudo apt-get install -y libgtk-4-dev libgtk4-layer-shell-dev
+        run: pacman -Syu --noconfirm gcc pkgconf gtk4 gtk4-layer-shell git curl
+
+      - uses: actions/checkout@v4
 
       - uses: dtolnay/rust-toolchain@stable
         with:
