@@ -16,11 +16,17 @@ const DEFAULT_DIM_ON_HOVER: u32 = 0;
 const DEFAULT_MARGIN: i32 = 16;
 const FALLBACK_HOME: &str = "/tmp/wanderlay-fallback";
 
+/// Which Wayland layer-shell layer to place the overlay on.
+///
+/// Maps directly to [`gtk4_layer_shell::Layer`] variants.
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OverlayLayer {
+    /// Below normal windows. Used for desktop widgets or wallpapers.
     Bottom,
+    /// Above normal windows but below fullscreen overlays. Used for panels and notifications.
     Top,
+    /// The topmost layer, above everything including fullscreen windows.
     #[default]
     Overlay,
 }
