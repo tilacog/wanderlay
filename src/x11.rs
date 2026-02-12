@@ -1,4 +1,4 @@
-use crate::config::{OverlayConfig, Position};
+use crate::config::{OverlayConfig, OverlayLayer, Position};
 use gtk4::prelude::*;
 use x11rb::connection::Connection;
 use x11rb::protocol::shape::{self, ConnectionExt as _};
@@ -12,9 +12,8 @@ const P_POSITION: u32 = 1 << 2;
 /// Number of 32-bit fields in the ICCCM `WM_SIZE_HINTS` structure.
 const WM_SIZE_HINTS_LEN: usize = 18;
 
-/// EWMH state atoms applied to the overlay window.
-const WM_STATE_ATOMS: &[&[u8]] = &[
-    b"_NET_WM_STATE_ABOVE",
+/// EWMH state atoms applied regardless of layer.
+const BASE_WM_STATE_ATOMS: &[&[u8]] = &[
     b"_NET_WM_STATE_STICKY",
     b"_NET_WM_STATE_SKIP_TASKBAR",
     b"_NET_WM_STATE_SKIP_PAGER",
@@ -29,7 +28,7 @@ pub fn configure_overlay_window(window: &gtk4::ApplicationWindow, config: &Overl
         return;
     };
 
-    set_wm_state_property(&conn, xid);
+    set_wm_state_property(&conn, xid, config.layer);
     set_position_hint(&conn, xid);
     set_empty_input_shape(&conn, xid);
     position_window(&conn, xid, window, config);
@@ -64,14 +63,14 @@ pub fn is_pointer_over_window(window: &gtk4::ApplicationWindow) -> Option<bool> 
     Some(ptr_x >= win_x && ptr_x < win_x + win_w && ptr_y >= win_y && ptr_y < win_y + win_h)
 }
 
-/// Send `_NET_WM_STATE` client messages to add ABOVE, STICKY, `SKIP_TASKBAR`,
-/// and `SKIP_PAGER` states on an already-mapped window.
+/// Send `_NET_WM_STATE` client messages to apply the correct stacking and
+/// base state atoms on an already-mapped window.
 ///
 /// Setting the property directly (as `set_wm_state_property` does) works for
 /// unmapped windows per the EWMH spec, but GTK4 overwrites `_NET_WM_STATE`
 /// during its own map sequence.  Sending client messages after mapping is the
 /// reliable path — the WM processes them as state-change requests.
-pub fn apply_wm_state(window: &gtk4::ApplicationWindow) {
+pub fn apply_wm_state(window: &gtk4::ApplicationWindow, layer: OverlayLayer) {
     let Some((conn, xid, root)) = connect_for_window(window) else {
         return;
     };
@@ -82,22 +81,55 @@ pub fn apply_wm_state(window: &gtk4::ApplicationWindow) {
 
     let mask = xproto::EventMask::SUBSTRUCTURE_REDIRECT | xproto::EventMask::SUBSTRUCTURE_NOTIFY;
 
-    for name in WM_STATE_ATOMS {
-        let Some(atom) = intern(&conn, name) else {
-            continue;
-        };
-
-        // _NET_WM_STATE_ADD = 1, source indication = 1 (application)
-        let data: [u32; 5] = [1, atom, 0, 1, 0];
-        let event = xproto::ClientMessageEvent::new(32, xid, wm_state, data);
-
-        if let Err(e) = conn.send_event(false, root, mask, event) {
-            eprintln!("wanderlay: x11: failed to send _NET_WM_STATE message: {e}");
-        }
+    for name in BASE_WM_STATE_ATOMS {
+        send_wm_state_msg(&conn, xid, root, wm_state, mask, name, true);
     }
+
+    // Add the stacking atom for the requested layer, remove the opposite.
+    let below = layer == OverlayLayer::Bottom;
+    send_wm_state_msg(
+        &conn,
+        xid,
+        root,
+        wm_state,
+        mask,
+        b"_NET_WM_STATE_ABOVE",
+        !below,
+    );
+    send_wm_state_msg(
+        &conn,
+        xid,
+        root,
+        wm_state,
+        mask,
+        b"_NET_WM_STATE_BELOW",
+        below,
+    );
 
     if let Err(e) = conn.flush() {
         eprintln!("wanderlay: x11: failed to flush connection: {e}");
+    }
+}
+
+/// Send a single `_NET_WM_STATE` add/remove client message.
+fn send_wm_state_msg(
+    conn: &impl Connection,
+    xid: u32,
+    root: u32,
+    wm_state: u32,
+    mask: xproto::EventMask,
+    atom_name: &[u8],
+    add: bool,
+) {
+    let Some(atom) = intern(conn, atom_name) else {
+        return;
+    };
+    // action: 0 = REMOVE, 1 = ADD; source indication = 1 (application)
+    let action = u32::from(add);
+    let data: [u32; 5] = [action, atom, 0, 1, 0];
+    let event = xproto::ClientMessageEvent::new(32, xid, wm_state, data);
+    if let Err(e) = conn.send_event(false, root, mask, event) {
+        eprintln!("wanderlay: x11: failed to send _NET_WM_STATE message: {e}");
     }
 }
 
@@ -160,13 +192,20 @@ fn connect_for_window(window: &gtk4::ApplicationWindow) -> Option<(impl Connecti
 ///
 /// For unmapped windows the EWMH spec says to set the property directly
 /// (not via client messages). The WM reads this when processing the map request.
-fn set_wm_state_property(conn: &impl Connection, xid: u32) {
+fn set_wm_state_property(conn: &impl Connection, xid: u32, layer: OverlayLayer) {
     let Some(wm_state) = intern(conn, b"_NET_WM_STATE") else {
         return;
     };
 
-    let atoms: Vec<u32> = WM_STATE_ATOMS
+    let stacking_atom: &[u8] = match layer {
+        OverlayLayer::Bottom => b"_NET_WM_STATE_BELOW",
+        OverlayLayer::Top | OverlayLayer::Overlay => b"_NET_WM_STATE_ABOVE",
+    };
+
+    let atoms: Vec<u32> = BASE_WM_STATE_ATOMS
         .iter()
+        .copied()
+        .chain(std::iter::once(stacking_atom))
         .filter_map(|name| intern(conn, name))
         .collect();
 

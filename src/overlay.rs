@@ -31,6 +31,8 @@ pub struct Overlay {
     dim_on_hover_ms: Rc<Cell<u32>>,
     /// Handle to the glib timer that polls pointer position (X11 only).
     hover_timer: Rc<RefCell<Option<gtk4::glib::SourceId>>>,
+    /// Current layer, shared with the X11 `connect_map` callback.
+    layer: Rc<Cell<OverlayLayer>>,
     x11_mode: bool,
 }
 
@@ -118,6 +120,7 @@ impl Overlay {
             click_through,
             dim_on_hover_ms: Rc::new(Cell::new(config.dim_on_hover)),
             hover_timer: Rc::new(RefCell::new(None)),
+            layer: Rc::new(Cell::new(config.layer)),
             x11_mode,
         };
 
@@ -150,10 +153,11 @@ impl Overlay {
                 });
             }
             let win = self.window.clone();
+            let layer = self.layer.clone();
             self.window.connect_map(move |_| {
                 set_empty_input_region(&win);
                 #[cfg(feature = "x11")]
-                crate::x11::apply_wm_state(&win);
+                crate::x11::apply_wm_state(&win, layer.get());
             });
         } else {
             let win = self.window.clone();
@@ -255,6 +259,21 @@ impl Overlay {
 
         // X11 hover polling
         self.update_hover_timer();
+
+        // Layer
+        self.layer.set(config.layer);
+        if self.x11_mode {
+            #[cfg(feature = "x11")]
+            if self.window.is_realized() {
+                crate::x11::apply_wm_state(&self.window, config.layer);
+            }
+        } else {
+            self.window.set_layer(match config.layer {
+                OverlayLayer::Bottom => Layer::Bottom,
+                OverlayLayer::Top => Layer::Top,
+                OverlayLayer::Overlay => Layer::Overlay,
+            });
+        }
 
         // Positioning — skip X11 reposition before the window is realized
         // (the connect_realize callback handles the initial position).

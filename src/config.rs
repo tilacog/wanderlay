@@ -19,7 +19,7 @@ const FALLBACK_HOME: &str = "/tmp/wanderlay-fallback";
 /// Which Wayland layer-shell layer to place the overlay on.
 ///
 /// Maps directly to [`gtk4_layer_shell::Layer`] variants.
-#[derive(Debug, Clone, Default, PartialEq, Deserialize)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum OverlayLayer {
     /// Below normal windows. Used for desktop widgets or wallpapers.
